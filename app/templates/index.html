@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="ru">
 <head>
+  <!-- Кодировка и масштабирование обеспечивают корректное отображение русского текста. -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Формирование ведомости ГПА</title>
@@ -11,9 +12,14 @@
     <header class="page-header">
       <div class="eyebrow">Газпром · ГПА</div>
       <h1>Формирование ведомости</h1>
-      <p>Выберите вид работ, компрессорную станцию и агрегат. Итоговый файл будет сформирован на основе шаблона.</p>
+      <p>
+        Выберите вид работ, компрессорную станцию и агрегат. При необходимости
+        укажите дополнительные работы для раздела II. Итоговый файл будет
+        сформирован на основе серверного шаблона.
+      </p>
     </header>
 
+    <!-- Основная форма содержит обязательные параметры шапки и необязательный раздел II. -->
     <section class="panel" aria-label="Параметры ведомости">
       <div class="field">
         <label for="workType">Вид работ</label>
@@ -25,23 +31,42 @@
           <option value="Текущий ремонт">Текущий ремонт (ТР)</option>
         </select>
       </div>
+
       <div class="field">
         <label for="station">Компрессорная станция</label>
         <select id="station" disabled>
           <option value="">Загрузка списка КС…</option>
         </select>
       </div>
+
       <div class="field">
         <label for="equipment">Газоперекачивающий агрегат</label>
         <select id="equipment" disabled>
           <option value="">Сначала выберите КС</option>
         </select>
       </div>
+
+      <div class="field">
+        <label for="section2Items">Раздел II. Дополнительные работы</label>
+        <!-- Атрибут multiple разрешает выбирать любое количество строк справочника. -->
+        <select id="section2Items" class="multi-select" multiple size="9" disabled>
+          <option>Загрузка списка дополнительного оборудования…</option>
+        </select>
+        <p class="field-hint">
+          Можно выбрать несколько позиций: удерживайте Ctrl (Windows) или Command (macOS).
+          Если ничего не выбрать, раздел II останется пустым.
+        </p>
+      </div>
+
       <button id="generateButton" type="button" disabled>Сформировать ведомость</button>
       <div id="status" class="status" role="status" aria-live="polite"></div>
     </section>
-    <footer>Файлы шаблона и справочника считываются с сервера. Загрузка файлов пользователем не требуется.</footer>
+
+    <footer>
+      Файлы шаблона и справочников считываются с сервера. Загрузка файлов пользователем не требуется.
+    </footer>
   </main>
+
   <script src="/static/js/app.js"></script>
 </body>
 </html>

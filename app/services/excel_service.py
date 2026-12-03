@@ -1,17 +1,28 @@
-"""Заполнение файла ПВД-УВД-ДВД-ГПА.xlsx"""
+"""Формирование итогового файла ведомости ГПА на основе Excel-шаблона.
 
+Здесь сосредоточена логика записи шапки и выбранных дополнительных работ.
+Исходный шаблон никогда не перезаписывается: каждый результат сохраняется
+в отдельный файл каталога output/.
+"""
 
+from __future__ import annotations
+
+from copy import copy
 from datetime import datetime
+import math
 from pathlib import Path
 import re
-import math
+from typing import Any
 
 from openpyxl import load_workbook
+from openpyxl.cell.cell import MergedCell
+from openpyxl.utils.cell import range_boundaries
 
-from .reference_service import ReferenceService, ReferenceDataError
+from .reference_service import ReferenceDataError, ReferenceService
+from .section_2_service import Section2DataError, Section2Service
 
 
-
+# Название вида работ в интерфейсе -> сокращение, которое записывается в шаблон.
 WORK_TYPES = {
     "Капитальный ремонт": "КР",
     "Средний ремонт": "СР",
@@ -19,9 +30,8 @@ WORK_TYPES = {
     "Текущий ремонт": "ТР",
 }
 
-
-
-# Ячейка в ПВД-УВД-ДВД-ГПА.xlsx -> колонка в Тех-Места-ГПА.xlsx.
+# Адрес ячейки в шаблоне -> буква столбца в справочнике технических мест.
+# Соответствие сохранено таким, каким оно реализовано в переданной текущей версии.
 HEADER_CELL_MAP = {
     "D18": "B",
     "D19": "A",
@@ -41,20 +51,49 @@ HEADER_CELL_MAP = {
     "C31": "AG",
 }
 
+# В разделе II итогового шаблона данные располагаются в колонках A, B, C, E, G, H.
+# Колонки C:D и E:F объединены; записывать значение нужно в левую ячейку диапазона.
+SECTION_2_TARGET_MAP = {
+    "A": "A",  # Номер позиции.
+    "B": "B",  # Наименование оборудования.
+    "C": "D",  # Техническое состояние оборудования.
+    "E": "F",  # Единица измерения.
+    "G": "G",  # Количество.
+    "H": "H",  # Примечание.
+}
+
+SECTION_2_FIRST_ROW = 39
+SECTION_2_NEXT_SECTION_ROW = 40
 
 
 class ExcelGenerationError(RuntimeError):
-    """Срабатывает, когда выходной файл не может быть создан."""
-
+    """Возникает, когда итоговый файл не может быть сформирован."""
 
 
 class ExcelService:
-    def __init__(self, template_path: Path, output_dir: Path, reference_service: ReferenceService):
+    """Заполняет шаблон данными выбранного ГПА и дополнительными работами."""
+
+    def __init__(
+        self,
+        template_path: Path,
+        output_dir: Path,
+        reference_service: ReferenceService,
+        section_2_service: Section2Service,
+    ) -> None:
+        """Сохраняет зависимости, необходимые для генерации ведомости."""
         self.template_path = template_path
         self.output_dir = output_dir
         self.reference_service = reference_service
+        self.section_2_service = section_2_service
 
-    def generate(self, work_type: str, station: str, equipment: str) -> Path:
+    def generate(
+        self,
+        work_type: str,
+        station: str,
+        equipment: str,
+        section_2_item_ids: list[str] | None = None,
+    ) -> Path:
+        """Создаёт ведомость и возвращает путь к сформированному файлу."""
         if work_type not in WORK_TYPES:
             raise ExcelGenerationError("Неизвестный вид работ.")
         if not station or not equipment:
@@ -62,42 +101,188 @@ class ExcelService:
         if not self.template_path.is_file():
             raise ExcelGenerationError(f"Файл-шаблон не найден: {self.template_path.name}")
 
+        # Сначала проверяем выбранный ГПА и идентификаторы дополнительных работ.
+        # Это позволяет завершить запрос до открытия/изменения книги при ошибке.
         source_data = self.reference_service.find_equipment(station, equipment)
+        try:
+            selected_items = self.section_2_service.get_selected_items(
+                section_2_item_ids or []
+            )
+        except Section2DataError as exc:
+            raise ExcelGenerationError(str(exc)) from exc
 
+        workbook = None
         try:
             workbook = load_workbook(self.template_path)
             worksheet = workbook[workbook.sheetnames[0]]
+
+            # Заполняем шапку данными выбранной строки справочника техмест.
             worksheet["D32"] = WORK_TYPES[work_type]
-
             for target_cell, source_column in HEADER_CELL_MAP.items():
-                worksheet[target_cell] = None if source_column is None else source_data.get(source_column)
+                worksheet[target_cell] = source_data.get(source_column)
 
-            value = worksheet["C31"].value
-            result = value / 24000
+            # Порядковый номер ремонта рассчитывается по наработке с начала
+            # эксплуатации; правило округления зависит от выбранного вида работ.
+            operating_hours = worksheet["C31"].value
+            if operating_hours is not None:
+                repair_number = operating_hours / 24000
+                worksheet["D33"] = (
+                    math.ceil(repair_number)
+                    if work_type == "Капитальный ремонт"
+                    else math.floor(repair_number)
+                )
 
-            if work_type == "Капитальный ремонт":
-                worksheet["D33"] = math.ceil(result)
-            else:
-                worksheet["D33"] = math.floor(result)
+            # Заполняем раздел II только после того, как проверены все исходные данные.
+            self._fill_section_2(worksheet, selected_items)
 
             self.output_dir.mkdir(parents=True, exist_ok=True)
             filename = self._build_filename(station, equipment, WORK_TYPES[work_type])
             output_path = self.output_dir / filename
             workbook.save(output_path)
-            workbook.close()
-        except ReferenceDataError:
+            return output_path
+        except (ReferenceDataError, ExcelGenerationError):
             raise
         except Exception as exc:
-            raise ExcelGenerationError("Не удалось сформировать итоговый Excel-файл.") from exc
+            raise ExcelGenerationError(
+                "Не удалось сформировать итоговый Excel-файл. Проверьте шаблон и исходные данные."
+            ) from exc
+        finally:
+            # Закрываем книгу и при успешном сохранении, и при возникновении ошибки.
+            if workbook is not None:
+                workbook.close()
 
+    def _fill_section_2(self, worksheet: Any, selected_items: list[dict[str, Any]]) -> None:
+        """Заполняет строки раздела II выбранными позициями справочника."""
+        if not selected_items:
+            # В шаблоне уже предусмотрена одна пустая строка раздела II.
+            # При отсутствии выбора оставляем её пустой и не меняем структуру.
+            for column in SECTION_2_TARGET_MAP:
+                worksheet[f"{column}{SECTION_2_FIRST_ROW}"] = None
+            return
 
-        return output_path
+        # В шаблоне есть одна подготовленная строка (39). Для остальных работ
+        # добавляем строки непосредственно перед заголовком раздела III (строка 40).
+        additional_rows = len(selected_items) - 1
+        if additional_rows:
+            self._insert_rows_preserving_merges(
+                worksheet,
+                SECTION_2_NEXT_SECTION_ROW,
+                additional_rows,
+            )
+            for row_number in range(SECTION_2_FIRST_ROW + 1, SECTION_2_FIRST_ROW + len(selected_items)):
+                self._copy_row_style(worksheet, SECTION_2_FIRST_ROW, row_number)
+                # В каждой строке раздела II должны сохраняться объединения колонок.
+                worksheet.merge_cells(f"C{row_number}:D{row_number}")
+                worksheet.merge_cells(f"E{row_number}:F{row_number}")
 
+        # Значения переносятся строго по исходному порядку листа «ГТК»,
+        # который возвращает Section2Service, независимо от порядка кликов.
+        for offset, item in enumerate(selected_items):
+            target_row = SECTION_2_FIRST_ROW + offset
+            for target_column, source_column in SECTION_2_TARGET_MAP.items():
+                worksheet[f"{target_column}{target_row}"] = item.get(source_column)
 
+            # Высота строки зависит от длины текста наименования и состояния.
+            # Минимум сохраняет исходный вид шаблона, длинные значения получают
+            # дополнительное пространство, чтобы текст не обрезался.
+            self._adjust_row_height(worksheet, target_row, item)
+
+    @staticmethod
+    def _copy_row_style(worksheet: Any, source_row: int, target_row: int) -> None:
+        """Копирует оформление ячеек и высоту строки с образца раздела II."""
+        for column_number in range(1, worksheet.max_column + 1):
+            source_cell = worksheet.cell(source_row, column_number)
+            target_cell = worksheet.cell(target_row, column_number)
+
+            if isinstance(source_cell, MergedCell) or isinstance(target_cell, MergedCell):
+                continue
+
+            # Копируются все основные атрибуты оформления, но не значения:
+            # содержимое новой строки будет записано отдельно по маппингу.
+            if source_cell.has_style:
+                target_cell._style = copy(source_cell._style)
+            if source_cell.number_format:
+                target_cell.number_format = source_cell.number_format
+            if source_cell.alignment:
+                target_cell.alignment = copy(source_cell.alignment)
+            if source_cell.protection:
+                target_cell.protection = copy(source_cell.protection)
+
+        source_dimension = worksheet.row_dimensions[source_row]
+        target_dimension = worksheet.row_dimensions[target_row]
+        target_dimension.height = source_dimension.height
+        target_dimension.hidden = source_dimension.hidden
+        target_dimension.outlineLevel = source_dimension.outlineLevel
+
+    @staticmethod
+    def _insert_rows_preserving_merges(worksheet: Any, insert_at: int, amount: int) -> None:
+        """Вставляет строки и вручную переносит объединения, расположенные ниже.
+
+        OpenPyXL не обновляет координаты объединённых диапазонов автоматически
+        при insert_rows(). Поэтому перед вставкой сохраняем объединения ниже точки
+        вставки, снимаем их, вставляем строки и создаём диапазоны на новых адресах.
+        """
+        if amount <= 0:
+            return
+
+        merges_to_shift: list[tuple[int, int, int, int]] = []
+        for merged_range in list(worksheet.merged_cells.ranges):
+            min_col, min_row, max_col, max_row = range_boundaries(str(merged_range))
+            if min_row >= insert_at:
+                merges_to_shift.append((min_col, min_row, max_col, max_row))
+                worksheet.unmerge_cells(str(merged_range))
+
+        # OpenPyXL не сдвигает высоты строк автоматически. Сохраняем явно
+        # заданные параметры строк ниже точки вставки, чтобы высота разделов,
+        # примечаний и подписей осталась привязана к исходным строкам.
+        row_dimensions_to_shift = {
+            row_number: copy(dimension)
+            for row_number, dimension in worksheet.row_dimensions.items()
+            if row_number >= insert_at
+        }
+        for row_number in row_dimensions_to_shift:
+            del worksheet.row_dimensions[row_number]
+
+        worksheet.insert_rows(insert_at, amount)
+
+        # Возвращаем параметры строк на новые номера после вставки.
+        for old_row_number, dimension in row_dimensions_to_shift.items():
+            new_row_number = old_row_number + amount
+            dimension.index = new_row_number
+            worksheet.row_dimensions[new_row_number] = dimension
+
+        # Восстанавливаем диапазоны ниже вставленных строк с увеличенными номерами.
+        for min_col, min_row, max_col, max_row in merges_to_shift:
+            worksheet.merge_cells(
+                start_row=min_row + amount,
+                start_column=min_col,
+                end_row=max_row + amount,
+                end_column=max_col,
+            )
+
+    @staticmethod
+    def _adjust_row_height(worksheet: Any, row_number: int, item: dict[str, Any]) -> None:
+        """Увеличивает высоту строки для длинных наименований и описаний."""
+        name = str(item.get("B") or "")
+        condition = str(item.get("D") or "")
+        # Оценка по числу символов приблизительная, но достаточна для типового
+        # текстового оформления ведомости и не требует сторонних библиотек.
+        estimated_lines = max(
+            1,
+            math.ceil(len(name) / 42),
+            math.ceil(len(condition) / 34),
+        )
+        worksheet.row_dimensions[row_number].height = max(19.5, estimated_lines * 15)
 
     @staticmethod
     def _build_filename(station: str, equipment: str, work_type_code: str) -> str:
-        safe_name = re.sub(r"[^\w\- ]+", "", f"{station} {equipment}", flags=re.UNICODE)
+        """Формирует безопасное уникальное имя выходного файла."""
+        safe_name = re.sub(
+            r"[^\w\- ]+",
+            "",
+            f"{station} {equipment}",
+            flags=re.UNICODE,
+        )
         safe_name = re.sub(r"\s+", "_", safe_name).strip("_")
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         return f"ВД_{work_type_code}_{safe_name}_{timestamp}.xlsx"
