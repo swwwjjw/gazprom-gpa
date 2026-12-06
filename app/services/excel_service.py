@@ -1,6 +1,6 @@
 """Формирование итогового файла ведомости ГПА на основе Excel-шаблона.
 
-Здесь сосредоточена логика записи шапки и выбранных дополнительных работ.
+Здесь сосредоточена логика записи шапки и выбранных работ разделов II и III.
 Исходный шаблон никогда не перезаписывается: каждый результат сохраняется
 в отдельный файл каталога output/.
 """
@@ -20,6 +20,7 @@ from openpyxl.utils.cell import range_boundaries
 
 from .reference_service import ReferenceDataError, ReferenceService
 from .section_2_service import Section2DataError, Section2Service
+from .section_3_service import Section3DataError, Section3Service
 
 
 # Название вида работ в интерфейсе -> сокращение, которое записывается в шаблон.
@@ -65,13 +66,18 @@ SECTION_2_TARGET_MAP = {
 SECTION_2_FIRST_ROW = 39
 SECTION_2_NEXT_SECTION_ROW = 40
 
+# В разделе III шаблона одна строка данных (42), за которой начинается раздел IV.
+# При расширении раздела II эти строки смещаются на количество добавленных строк.
+SECTION_3_FIRST_ROW = 42
+SECTION_3_NEXT_SECTION_ROW = 43
+
 
 class ExcelGenerationError(RuntimeError):
     """Возникает, когда итоговый файл не может быть сформирован."""
 
 
 class ExcelService:
-    """Заполняет шаблон данными выбранного ГПА и дополнительными работами."""
+    """Заполняет шаблон данными выбранного ГПА и работами разделов II и III."""
 
     def __init__(
         self,
@@ -79,12 +85,14 @@ class ExcelService:
         output_dir: Path,
         reference_service: ReferenceService,
         section_2_service: Section2Service,
+        section_3_service: Section3Service,
     ) -> None:
-        """Сохраняет зависимости, необходимые для генерации ведомости."""
+        """Сохраняет справочники и пути, необходимые для генерации ведомости."""
         self.template_path = template_path
         self.output_dir = output_dir
         self.reference_service = reference_service
         self.section_2_service = section_2_service
+        self.section_3_service = section_3_service
 
     def generate(
         self,
@@ -92,8 +100,9 @@ class ExcelService:
         station: str,
         equipment: str,
         section_2_item_ids: list[str] | None = None,
+        section_3_item_ids: list[str] | None = None,
     ) -> Path:
-        """Создаёт ведомость и возвращает путь к сформированному файлу."""
+        """Создаёт ведомость с выбранными работами и возвращает путь к файлу."""
         if work_type not in WORK_TYPES:
             raise ExcelGenerationError("Неизвестный вид работ.")
         if not station or not equipment:
@@ -105,10 +114,13 @@ class ExcelService:
         # Это позволяет завершить запрос до открытия/изменения книги при ошибке.
         source_data = self.reference_service.find_equipment(station, equipment)
         try:
-            selected_items = self.section_2_service.get_selected_items(
+            selected_section_2_items = self.section_2_service.get_selected_items(
                 section_2_item_ids or []
             )
-        except Section2DataError as exc:
+            selected_section_3_items = self.section_3_service.get_selected_items(
+                section_3_item_ids or []
+            )
+        except (Section2DataError, Section3DataError) as exc:
             raise ExcelGenerationError(str(exc)) from exc
 
         workbook = None
@@ -132,8 +144,18 @@ class ExcelService:
                     else math.floor(repair_number)
                 )
 
-            # Заполняем раздел II только после того, как проверены все исходные данные.
-            self._fill_section_2(worksheet, selected_items)
+            # Сначала заполняем раздел II. Если для него нужны дополнительные
+            # строки, раздел III и все последующие разделы сдвигаются вниз.
+            self._fill_section_2(worksheet, selected_section_2_items)
+
+            # Число добавленных строк раздела II определяет фактические координаты
+            # раздела III. Затем раздел III расширяется независимо от раздела II.
+            section_2_added_rows = max(0, len(selected_section_2_items) - 1)
+            self._fill_section_3(
+                worksheet,
+                selected_section_3_items,
+                row_shift=section_2_added_rows,
+            )
 
             self.output_dir.mkdir(parents=True, exist_ok=True)
             filename = self._build_filename(station, equipment, WORK_TYPES[work_type])
@@ -185,6 +207,51 @@ class ExcelService:
             # Высота строки зависит от длины текста наименования и состояния.
             # Минимум сохраняет исходный вид шаблона, длинные значения получают
             # дополнительное пространство, чтобы текст не обрезался.
+            self._adjust_row_height(worksheet, target_row, item)
+
+    def _fill_section_3(
+        self,
+        worksheet: Any,
+        selected_items: list[dict[str, Any]],
+        row_shift: int = 0,
+    ) -> None:
+        """Заполняет раздел III выбранными работами с учётом сдвига раздела II.
+
+        В исходном шаблоне для раздела III предусмотрена одна строка данных.
+        Дополнительные строки вставляются перед заголовком раздела IV. Поэтому
+        разделы IV, V и подписи остаются ниже выбранных специальных работ.
+        """
+        first_row = SECTION_3_FIRST_ROW + row_shift
+        next_section_row = SECTION_3_NEXT_SECTION_ROW + row_shift
+
+        if not selected_items:
+            # Если пользователь ничего не выбрал, сохраняем штатную пустую строку.
+            for column in SECTION_2_TARGET_MAP:
+                worksheet[f"{column}{first_row}"] = None
+            return
+
+        # Дополнительные строки нужны только сверх одной, уже предусмотренной
+        # шаблоном. Вставка выполняется перед разделом IV, не затрагивая раздел II.
+        additional_rows = len(selected_items) - 1
+        if additional_rows:
+            self._insert_rows_preserving_merges(
+                worksheet,
+                next_section_row,
+                additional_rows,
+            )
+            for row_number in range(first_row + 1, first_row + len(selected_items)):
+                self._copy_row_style(worksheet, first_row, row_number)
+                # Структура строки раздела III совпадает с разделом II:
+                # техническое состояние занимает C:D, единица измерения — E:F.
+                worksheet.merge_cells(f"C{row_number}:D{row_number}")
+                worksheet.merge_cells(f"E{row_number}:F{row_number}")
+
+        # Данные переносим в порядке листа «ГТК», который возвращает сервис,
+        # независимо от последовательности выбора пользователем.
+        for offset, item in enumerate(selected_items):
+            target_row = first_row + offset
+            for target_column, source_column in SECTION_2_TARGET_MAP.items():
+                worksheet[f"{target_column}{target_row}"] = item.get(source_column)
             self._adjust_row_height(worksheet, target_row, item)
 
     @staticmethod

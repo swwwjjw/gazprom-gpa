@@ -2,7 +2,7 @@
  * Клиентская логика формы формирования ведомости.
  *
  * Скрипт загружает справочники с FastAPI, управляет зависимыми списками,
- * собирает выбранные позиции раздела II и скачивает сформированный XLSX.
+ * собирает выбранные позиции разделов II и III и скачивает сформированный XLSX.
  */
 
 // Элементы управления шапкой ведомости.
@@ -12,6 +12,8 @@ const equipmentSelect = document.getElementById("equipment");
 
 // Множественный список дополнительных работ из файла «Раздел-2.xlsx».
 const section2Select = document.getElementById("section2Items");
+// Список специальных ремонтных работ, загружаемый с листа «ГТК» раздела III.
+const section3Select = document.getElementById("section3Items");
 const generateButton = document.getElementById("generateButton");
 const statusBox = document.getElementById("status");
 
@@ -40,7 +42,7 @@ function fillSelect(select, options, placeholder) {
 
 /**
  * Пересчитывает доступность кнопки формирования.
- * Выбор раздела II необязателен: пустой список означает пустой раздел II.
+ * Выбор разделов II и III необязателен: пустые списки оставляют эти разделы пустыми.
  */
 function updateGenerateState() {
   generateButton.disabled = !(
@@ -123,6 +125,41 @@ function getSelectedSection2Items() {
   return Array.from(section2Select.selectedOptions, (option) => option.value);
 }
 
+/** Загружает каталог специальных ремонтных работ с листа «ГТК» раздела III. */
+async function loadSection3Items() {
+  section3Select.disabled = true;
+
+  try {
+    const response = await fetch("/api/section-3/items");
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData.detail || "Не удалось загрузить список раздела III.");
+    }
+
+    const data = await response.json();
+    section3Select.innerHTML = "";
+
+    // Значение option — составной идентификатор A+B, подпись — номер и наименование.
+    for (const item of data.items) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.label;
+      section3Select.appendChild(option);
+    }
+
+    section3Select.disabled = false;
+  } catch (error) {
+    section3Select.innerHTML = "";
+    section3Select.disabled = true;
+    setStatus(error.message, "error");
+  }
+}
+
+/** Возвращает идентификаторы выбранных пользователем позиций раздела III. */
+function getSelectedSection3Items() {
+  return Array.from(section3Select.selectedOptions, (option) => option.value);
+}
+
 // При смене КС ранее выбранный агрегат обязательно сбрасывается: он может
 // не относиться к новой станции. Затем загружается новый список ГПА.
 stationSelect.addEventListener("change", async () => {
@@ -160,6 +197,7 @@ generateButton.addEventListener("click", async () => {
         station: stationSelect.value,
         equipment: equipmentSelect.value,
         section_2_item_ids: getSelectedSection2Items(),
+        section_3_item_ids: getSelectedSection3Items(),
       }),
     });
 
@@ -203,3 +241,4 @@ generateButton.addEventListener("click", async () => {
 // Загружаем независимые справочники при открытии страницы.
 loadStations();
 loadSection2Items();
+loadSection3Items();

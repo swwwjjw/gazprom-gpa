@@ -19,6 +19,7 @@ from .services.excel_service import (
 )
 from .services.reference_service import ReferenceDataError, ReferenceService
 from .services.section_2_service import Section2DataError, Section2Service
+from .services.section_3_service import Section3DataError, Section3Service
 
 
 # Все пути вычисляются относительно корня проекта, а не текущей директории
@@ -29,6 +30,7 @@ OUTPUT_DIR = BASE_DIR / "output"
 TEMPLATE_PATH = DATA_DIR / "ПВД-УВД-ДВД-ГПА.xlsx"
 REFERENCE_PATH = DATA_DIR / "Тех-Места-ГПА.xlsx"
 SECTION_2_PATH = DATA_DIR / "Раздел-2.xlsx"
+SECTION_3_PATH = DATA_DIR / "Раздел-3.xlsx"
 STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 
@@ -37,11 +39,13 @@ TEMPLATE_DIR = Path(__file__).parent / "templates"
 # контролирует актуальность кэша справочника по времени изменения файла.
 reference_service = ReferenceService(REFERENCE_PATH)
 section_2_service = Section2Service(SECTION_2_PATH)
+section_3_service = Section3Service(SECTION_3_PATH)
 excel_service = ExcelService(
     TEMPLATE_PATH,
     OUTPUT_DIR,
     reference_service,
     section_2_service,
+    section_3_service,
 )
 
 app = FastAPI(
@@ -61,6 +65,10 @@ class GenerateRequest(BaseModel):
     section_2_item_ids: list[str] = Field(
         default_factory=list,
         description="Идентификаторы выбранных позиций раздела II",
+    )
+    section_3_item_ids: list[str] = Field(
+        default_factory=list,
+        description="Идентификаторы выбранных позиций раздела III",
     )
 
 
@@ -103,6 +111,15 @@ def get_section_2_items() -> dict[str, list[dict[str, str]]]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.get("/api/section-3/items")
+def get_section_3_items() -> dict[str, list[dict[str, str]]]:
+    """Возвращает позиции листа «ГТК» файла справочника раздела III."""
+    try:
+        return {"items": section_3_service.get_items()}
+    except Section3DataError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/generate")
 def generate(request: GenerateRequest) -> FileResponse:
     """Формирует XLSX по параметрам шапки и выбранным дополнительным работам."""
@@ -112,8 +129,14 @@ def generate(request: GenerateRequest) -> FileResponse:
             request.station,
             request.equipment,
             request.section_2_item_ids,
+            request.section_3_item_ids,
         )
-    except (ReferenceDataError, Section2DataError, ExcelGenerationError) as exc:
+    except (
+        ReferenceDataError,
+        Section2DataError,
+        Section3DataError,
+        ExcelGenerationError,
+    ) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # FileResponse отдаёт готовую книгу браузеру как скачиваемый XLSX-файл.
