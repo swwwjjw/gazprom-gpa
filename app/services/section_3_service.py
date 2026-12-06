@@ -54,6 +54,10 @@ class Section3Service:
                 header=None,
                 skiprows=self.FIRST_DATA_ROW - 1,
                 usecols="A:H",
+                # Столбец A содержит текстовые идентификаторы (например, 2.10).
+                # Без dtype Pandas может распознать их как числа и убрать ноль
+                # в конце: «2.10» превратится в «2.1». Явно сохраняем строковый тип.
+                dtype={0: str},
                 engine="openpyxl",
             )
         except ValueError as exc:
