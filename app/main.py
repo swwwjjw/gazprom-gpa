@@ -18,6 +18,7 @@ from .services.excel_service import (
     ExcelService,
 )
 from .services.reference_service import ReferenceDataError, ReferenceService
+from .services.section_1_service import Section1DataError
 from .services.section_2_service import Section2DataError, Section2Service
 from .services.section_3_service import Section3DataError, Section3Service
 
@@ -46,11 +47,12 @@ excel_service = ExcelService(
     reference_service,
     section_2_service,
     section_3_service,
+    DATA_DIR,
 )
 
 app = FastAPI(
     title="Формирование ведомости ГПА",
-    version="0.2.0",
+    version="0.3.0",
     description="Формирование ведомости на основе серверных Excel-справочников.",
 )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -133,6 +135,7 @@ def generate(request: GenerateRequest) -> FileResponse:
         )
     except (
         ReferenceDataError,
+        Section1DataError,
         Section2DataError,
         Section3DataError,
         ExcelGenerationError,

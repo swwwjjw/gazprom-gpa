@@ -18,7 +18,7 @@ class ReferenceService:
     # Позиции колонок в исходном справочнике: E — КС, G — наименование ГПА.
     KS_COLUMN_INDEX = 4
     GPA_COLUMN_INDEX = 6
-    EXPECTED_COLUMN_COUNT = 36
+    EXPECTED_COLUMN_COUNT = 37
 
     def __init__(self, workbook_path: Path) -> None:
         """Сохраняет путь к Excel-файлу; таблица загружается по требованию."""
@@ -43,14 +43,14 @@ class ReferenceService:
                 self.workbook_path,
                 sheet_name=0,
                 header=1,
-                usecols="A:AJ",
+                usecols="A:AK",
                 engine="openpyxl",
             )
         except Exception as exc:
             raise ReferenceDataError("Не удалось прочитать файл техмест.") from exc
 
         # Дополняем таблицу пустыми колонками, если в источнике отсутствуют
-        # крайние столбцы. Это сохраняет стабильную адресацию A:AJ ниже по коду.
+        # крайние столбцы. Это сохраняет стабильную адресацию A:AK ниже по коду.
         while len(table.columns) < self.EXPECTED_COLUMN_COUNT:
             next_index = len(table.columns)
             table[f"__empty_{next_index}"] = None
@@ -81,7 +81,7 @@ class ReferenceService:
         return sorted({value for value in selected if value}, key=str.casefold)
 
     def find_equipment(self, station: str, equipment: str) -> dict[str, Any]:
-        """Находит ровно одну строку справочника и возвращает значения A:AJ."""
+        """Находит ровно одну строку справочника и возвращает значения A:AK."""
         table = self._read_table()
         station_values = table.iloc[:, self.KS_COLUMN_INDEX].map(self._clean_text)
         equipment_values = table.iloc[:, self.GPA_COLUMN_INDEX].map(self._clean_text)
@@ -110,7 +110,7 @@ class ReferenceService:
             "N": 13, "O": 14, "P": 15, "Q": 16, "R": 17, "S": 18,
             "T": 19, "U": 20, "V": 21, "W": 22, "X": 23, "Y": 24,
             "Z": 25, "AA": 26, "AB": 27, "AC": 28, "AD": 29,
-            "AE": 30, "AF": 31, "AG": 32, "AH": 33, "AI": 34, "AJ": 35,
+            "AE": 30, "AF": 31, "AG": 32, "AH": 33, "AI": 34, "AJ": 35, "AK": 36,
         }
 
     @staticmethod
